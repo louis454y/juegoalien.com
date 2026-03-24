@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>STARFIGHTER ELITE: PURPLE REIGN</title>
+    <style>
+        body { margin: 0; padding: 0; overflow: hidden; background: #000; cursor: crosshair; user-select: none; touch-action: none; }
+        
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;900&display=swap');
+        
+        #hud { position: fixed; top: env(safe-area-inset-top, 20px); left: 20px; color: #00ffff; font-family: 'Orbitron', sans-serif; font-size: clamp(14px, 4vw, 22px); font-weight: 500; text-shadow: 0 0 15px #0ff; pointer-events: none; z-index: 10; display: none; }
+        #aim { position: fixed; top: 50%; left: 50%; width: 50px; height: 50px; border: 1px solid rgba(0, 255, 255, 0.4); border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; opacity: 0.6; z-index: 10; display: none; }
+        #aim::after { content: ''; position: absolute; top: 50%; left: 50%; width: 6px; height: 6px; background: #0ff; border-radius: 50%; transform: translate(-50%, -50%); }
+        #flash { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: #bf00ff; opacity: 0; pointer-events: none; z-index: 5; }
+
+        #emergency-light { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(255, 0, 0, 0.2); opacity: 0; pointer-events: none; z-index: 4; transition: opacity 0.3s; }
+
+        .screen { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.95); color: #0ff; display: flex; flex-direction: column; justify-content: center; align-items: center; font-family: 'Orbitron', sans-serif; z-index: 100; text-align: center; padding: 20px; box-sizing: border-box; }
+        .screen h1 { font-size: clamp(40px, 10vw, 80px); font-weight: 900; text-transform: uppercase; margin-bottom: 5px; text-shadow: 0 0 30px #0ff; }
+        .screen p { font-size: clamp(14px, 4vw, 20px); color: rgba(0, 255, 255, 0.7); margin-bottom: 40px; }
+        .screen button { background: #0ff; color: #000; border: none; padding: 15px 40px; font-size: clamp(18px, 5vw, 24px); font-weight: 900; cursor: pointer; text-transform: uppercase; letter-spacing: 2px; transition: all 0.2s; box-shadow: 0 0 20px #0ff; }
+        
+        #overlay { display: none; background: rgba(0,0,0,0.9); }
+    </style>
+</head>
+<body>
+
+    <div id="start-screen" class="screen">
+        <h1>STARFIGHTER ELITE</h1>
+        <p>RETO DE CADETE: 50 NAVES | 60 SEGUNDOS</p>
+        <button id="start-btn">INICIAR RETO</button>
+    </div>
+
+    <div id="overlay" class="screen">
+        <h1 id="status-text">GAME OVER</h1>
+        <p id="final-score"></p>
+        <button onclick="location.reload()">REINTENTAR</button>
+    </div>
+
+    <div id="hud">
+        T: <span id="timer">60</span>s | 
+        B: <span id="kills">0</span>/50
+    </div>
+    <div id="aim"></div>
+    <div id="flash"></div>
+    <div id="emergency-light"></div>
+
+    <script type="module">
+        import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playSfx(freq, type, dur, gain) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+            o.type = type; o.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            o.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + dur);
+            g.gain.setValueAtTime(gain, audioCtx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+            o.connect(g); g.connect(audioCtx.destination);
+            o.start(); o.stop(audioCtx.currentTime + dur);
+        }
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
+        camera.position.set(0, 0, 5);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        const cockpit = new THREE.Group();
+        const frameMat = new THREE.MeshStandardMaterial({ color: 0x111111, metalness: 1, roughness: 0.1 });
+        const barLeft = new THREE.Mesh(new THREE.BoxGeometry(0.12, 12, 0.1), frameMat);
+        barLeft.position.set(-2, 0, -2); barLeft.rotation.z = 0.2;
+        const barRight = new THREE.Mesh(new THREE.BoxGeometry(0.12, 12, 0.1), frameMat);
+        barRight.position.set(2, 0, -2); barRight.rotation.z = -0.2;
+        cockpit.add(barLeft, barRight);
+
+        camera.add(cockpit);
+        scene.add(camera);
+
+        const weaponPivot = new THREE.Group(); 
+        const weaponModel = new THREE.Group();
+        const mainBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 1.3, 16), new THREE.MeshStandardMaterial({ color: 0x222222, metalness: 1, roughness: 0.6 }));
+        mainBarrel.rotation.x = Math.PI / 2;
+        const muzzleLight = new THREE.PointLight(0x00ffff, 0, 5);
+        muzzleLight.position.z = 1;
+        weaponModel.add(mainBarrel, muzzleLight);
+        weaponModel.position.set(2, -1.3, -2);
+        weaponPivot.add(weaponModel);
+        scene.add(weaponPivot);
+
+        const enemies = [];
+        const enemyMat = new THREE.MeshStandardMaterial({ color: 0x220033, emissive: 0xbf00ff, emissiveIntensity: 1.2, flatShading: true });
+        const enemyGeom = new THREE.IcosahedronGeometry(2.5, 0);
+
+        function resetEnemy(e) {
+            e.position.set((Math.random()-0.5)*130, (Math.random()-0.5)*90, -400 - Math.random()*100);
+            e.userData.life = true;
+            e.userData.speed = 1.6 + Math.random() * 0.6;
+        }
+
+        for(let i=0; i<15; i++) {
+            const e = new THREE.Mesh(enemyGeom, enemyMat);
+            resetEnemy(e);
+            scene.add(e);
+            enemies.push(e);
+        }
+
+        const particles = [];
+        const partGeo = new THREE.SphereGeometry(0.25, 4, 4);
+        const partMat = new THREE.MeshBasicMaterial({ color: 0xbf00ff });
+
+        function createExplosion(pos) {
+            for(let i=0; i<15; i++) {
+                const p = new THREE.Mesh(partGeo, partMat);
+                p.position.copy(pos);
+                p.userData.vel = new THREE.Vector3((Math.random()-0.5)*3.5, (Math.random()-0.5)*3.5, (Math.random()-0.5)*3.5);
+                p.userData.life = 1.0;
+                scene.add(p);
+                particles.push(p);
+            }
+        }
+
+        const starGeom = new THREE.BufferGeometry();
+        const starPos = new Float32Array(8000 * 3);
+        for(let i=0; i<24000; i++) starPos[i] = (Math.random()-0.5) * 1000;
+        starGeom.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        scene.add(new THREE.Points(starGeom, new THREE.PointsMaterial({ color: 0xffffff, size: 0.7 })));
+
+        let mouseX = 0, mouseY = 0, kills = 0, timeLeft = 60, gameRunning = false, gameOver = false;
+        const flashEl = document.getElementById('flash');
+        const timerEl = document.getElementById('timer');
+        const killsEl = document.getElementById('kills');
+        const overlay = document.getElementById('overlay');
+        const emergencyEl = document.getElementById('emergency-light');
+
+        const raycaster = new THREE.Raycaster();
+        raycaster.far = 1500;
+
+        // CONTROLES MÓVIL Y PC
+        const updateCoords = (x, y) => {
+            mouseX = (x / window.innerWidth - 0.5) * 2;
+            mouseY = (y / window.innerHeight - 0.5) * 2;
+        };
+
+        window.addEventListener('mousemove', (e) => updateCoords(e.clientX, e.clientY));
+        window.addEventListener('touchmove', (e) => {
+            updateCoords(e.touches[0].clientX, e.touches[0].clientY);
+        }, { passive: false });
+
+        const shoot = () => {
+            if (!gameRunning || gameOver) return;
+            playSfx(800, 'sawtooth', 0.1, 0.05);
+            weaponModel.position.z += 0.6;
+            muzzleLight.intensity = 50;
+            setTimeout(() => muzzleLight.intensity = 0, 50);
+
+            raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+            const hits = raycaster.intersectObjects(enemies);
+            if(hits.length > 0) {
+                const target = hits[0].object;
+                if (!target.userData.life) return;
+                target.userData.life = false;
+                createExplosion(target.position);
+                playSfx(100, 'triangle', 0.4, 0.2);
+                flashEl.style.opacity = "0.4";
+                setTimeout(() => flashEl.style.opacity = "0", 100);
+                setTimeout(() => resetEnemy(target), 200);
+                kills++; 
+                killsEl.innerText = kills;
+                if (kills >= 50) endGame(true);
+            }
+        };
+
+        window.addEventListener('mousedown', shoot);
+        window.addEventListener('touchend', shoot);
+
+        document.getElementById('start-btn').addEventListener('click', () => {
+            document.getElementById('start-screen').style.display = "none";
+            startGame();
+        });
+
+        scene.add(new THREE.AmbientLight(0x222222));
+        scene.add(new THREE.DirectionalLight(0xffffff, 0.3));
+
+        function startGame() {
+            gameRunning = true;
+            document.getElementById('hud').style.display = "block";
+            document.getElementById('aim').style.display = "block";
+            animate();
+            const timerInterval = setInterval(() => {
+                if (gameOver) { clearInterval(timerInterval); return; }
+                timeLeft--;
+                timerEl.innerText = timeLeft;
+                if(timeLeft <= 10 && timeLeft > 0) {
+                    document.getElementById('hud').style.color = "#ff0000";
+                    emergencyEl.style.opacity = (timeLeft % 2 === 0) ? "0.8" : "0.2";
+                }
+                if (timeLeft <= 0) endGame(false);
+            }, 1000);
+        }
+
+        function endGame(victory) {
+            gameOver = true; gameRunning = false;
+            emergencyEl.style.opacity = "0";
+            overlay.style.display = "flex";
+            document.getElementById('status-text').innerText = victory ? "MISIÓN CUMPLIDA" : "MISIÓN FALLIDA";
+            document.getElementById('status-text').style.color = victory ? "#0f0" : "#f00";
+            document.getElementById('final-score').innerText = "Bajas: " + kills + " / 50";
+        }
+
+        function animate() {
+            if (!gameRunning || gameOver) return;
+            requestAnimationFrame(animate);
+
+            camera.rotation.y += (-mouseX * 0.8 - camera.rotation.y) * 0.05;
+            camera.rotation.x += (mouseY * 0.8 - camera.rotation.x) * 0.05;
+
+            weaponPivot.rotation.y += (camera.rotation.y * 0.2 - weaponPivot.rotation.y) * 0.15;
+            weaponPivot.rotation.x += (camera.rotation.x * 0.2 - weaponPivot.rotation.x) * 0.15;
+            weaponModel.position.z += (-2 - weaponModel.position.z) * 0.1;
+
+            for(let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.position.add(p.userData.vel);
+                p.userData.life -= 0.025;
+                p.scale.setScalar(p.userData.life);
+                if(p.userData.life <= 0) { scene.remove(p); particles.splice(i, 1); }
+            }
+
+            enemies.forEach(e => {
+                if (e.userData.life) {
+                    e.position.z += e.userData.speed;
+                    e.rotation.x += 0.02;
+                    if(e.position.z > 10) resetEnemy(e);
+                }
+            });
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
